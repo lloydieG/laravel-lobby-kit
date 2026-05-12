@@ -1,12 +1,12 @@
 <?php
 
-namespace VendorName\Skeleton\Commands;
+namespace LloydieG\LaravelLobbyKit\Commands;
 
 use Illuminate\Console\Command;
 
-class SkeletonCommand extends Command
+class LaravelLobbyKitCommand extends Command
 {
-    public $signature = 'skeleton';
+    public $signature = 'laravel-lobby-kit';
 
     public $description = 'My command';
 
