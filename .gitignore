@@ -32,3 +32,8 @@ phpstan.neon
 testbench.yaml
 /docs
 /coverage
+
+# Workbench
+workbench/.env
+workbench/database/database.sqlite
+
