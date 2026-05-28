@@ -10,6 +10,8 @@ return Application::configure(basePath: $APP_BASE_PATH ?? default_skeleton_path(
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
         commands: __DIR__.'/../routes/console.php',
+        // channels route file used by the broadcasting installer
+        channels: __DIR__.'/../routes/channels.php',
     )
     ->withMiddleware(function (Middleware $middleware): void {
         //
