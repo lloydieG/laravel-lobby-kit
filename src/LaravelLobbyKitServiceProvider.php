@@ -2,9 +2,9 @@
 
 namespace LloydieG\LaravelLobbyKit;
 
+use LloydieG\LaravelLobbyKit\Commands\LaravelLobbyKitCommand;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
-use LloydieG\LaravelLobbyKit\Commands\LaravelLobbyKitCommand;
 
 class LaravelLobbyKitServiceProvider extends PackageServiceProvider
 {

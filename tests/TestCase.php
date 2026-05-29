@@ -3,8 +3,8 @@
 namespace LloydieG\LaravelLobbyKit\Tests;
 
 use Illuminate\Database\Eloquent\Factories\Factory;
-use Orchestra\Testbench\TestCase as Orchestra;
 use LloydieG\LaravelLobbyKit\LaravelLobbyKitServiceProvider;
+use Orchestra\Testbench\TestCase as Orchestra;
 
 class TestCase extends Orchestra
 {
