@@ -37,3 +37,6 @@ testbench.yaml
 workbench/.env
 workbench/database/database.sqlite
 
+# Vite build output
+/public/build
+
