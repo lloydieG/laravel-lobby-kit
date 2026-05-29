@@ -1,0 +1,25 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create(config('lobby-kit.table_prefix', 'lobby_kit_') . 'players', function (Blueprint $table) {
+            $table->id();
+            $table->string('token', 64)->unique();
+            $table->string('display_name')->nullable();
+            $table->foreignId('user_id')->nullable()->index()->constrained('users')->nullOnDelete();
+            $table->json('metadata')->nullable();
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists(config('lobby-kit.table_prefix', 'lobby_kit_') . 'players');
+    }
+};
