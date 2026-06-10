@@ -1,0 +1,5 @@
+@import "tailwindcss";
+
+@source "../../resources/views/**/*.blade.php";
+@source "../../workbench/resources/views/**/*.blade.php";
+@source "../../src/Livewire/**/*.php";
