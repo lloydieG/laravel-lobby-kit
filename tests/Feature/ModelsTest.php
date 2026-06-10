@@ -9,6 +9,7 @@ use LloydieG\LaravelLobbyKit\Models\RoomPlayer;
 use LloydieG\LaravelLobbyKit\States\Finished;
 use LloydieG\LaravelLobbyKit\States\Playing;
 use LloydieG\LaravelLobbyKit\States\Waiting;
+use Spatie\ModelStates\Exceptions\TransitionNotFound;
 
 uses(RefreshDatabase::class);
 
@@ -236,7 +237,7 @@ it('rejects invalid state transitions', function () {
     $room = Room::factory()->create(['state' => Playing::class]);
 
     $room->state->transitionTo(Waiting::class);
-})->throws(\Spatie\ModelStates\Exceptions\TransitionNotFound::class);
+})->throws(TransitionNotFound::class);
 
 it('exposes canJoin behaviour on states', function () {
     expect(new Waiting(new Room))->canJoin()->toBeTrue();

@@ -1,0 +1,370 @@
+<?php
+
+use Illuminate\Support\Facades\Event;
+use LloydieG\LaravelLobbyKit\Actions\AdvanceExpiredRound;
+use LloydieG\LaravelLobbyKit\Actions\CompleteRound;
+use LloydieG\LaravelLobbyKit\Actions\CreateRoom;
+use LloydieG\LaravelLobbyKit\Actions\JoinRoom;
+use LloydieG\LaravelLobbyKit\Actions\KickPlayer;
+use LloydieG\LaravelLobbyKit\Actions\LeaveRoom;
+use LloydieG\LaravelLobbyKit\Actions\StartGame;
+use LloydieG\LaravelLobbyKit\Events\GameFinished;
+use LloydieG\LaravelLobbyKit\Events\PlayerJoined;
+use LloydieG\LaravelLobbyKit\Events\PlayerKicked;
+use LloydieG\LaravelLobbyKit\Events\PlayerLeft;
+use LloydieG\LaravelLobbyKit\Events\RoundFinished;
+use LloydieG\LaravelLobbyKit\Events\RoundStarted;
+use LloydieG\LaravelLobbyKit\Events\RoundTimerElapsed;
+use LloydieG\LaravelLobbyKit\Exceptions\GameAlreadyStartedException;
+use LloydieG\LaravelLobbyKit\Exceptions\InsufficientPlayersException;
+use LloydieG\LaravelLobbyKit\Exceptions\NotHostException;
+use LloydieG\LaravelLobbyKit\Exceptions\PlayerAlreadyInRoomException;
+use LloydieG\LaravelLobbyKit\Exceptions\PlayerNotInRoomException;
+use LloydieG\LaravelLobbyKit\Exceptions\RoomFullException;
+use LloydieG\LaravelLobbyKit\Exceptions\RoomNotFoundException;
+use LloydieG\LaravelLobbyKit\Exceptions\RoundCannotBeCompletedException;
+use LloydieG\LaravelLobbyKit\Models\Player;
+use LloydieG\LaravelLobbyKit\Models\Room;
+use LloydieG\LaravelLobbyKit\States\Finished;
+use LloydieG\LaravelLobbyKit\States\Playing;
+use LloydieG\LaravelLobbyKit\States\Waiting;
+use LloydieG\LaravelLobbyKit\Testing\FakeGameEngine;
+
+// --- CreateRoom ---
+
+it('creates a room with the player as host', function () {
+    $player = Player::factory()->create(['display_name' => 'Host']);
+
+    $room = app(CreateRoom::class)->execute($player);
+
+    expect($room)->toBeInstanceOf(Room::class)
+        ->and($room->host_player_id)->toBe($player->id)
+        ->and($room->code)->toHaveLength((int) config('lobby-kit.room_code_length', 4))
+        ->and($room->state)->toBeInstanceOf(Waiting::class)
+        ->and($room->players)->toHaveCount(1)
+        ->and((bool) $room->players->first()->pivot->is_host)->toBeTrue();
+});
+
+it('sets display name when creating a room', function () {
+    $player = Player::factory()->create(['display_name' => null]);
+
+    app(CreateRoom::class)->execute($player, 'NewName');
+
+    expect($player->fresh()->display_name)->toBe('NewName');
+});
+
+// --- JoinRoom ---
+
+it('allows a player to join a room by code', function () {
+    Event::fake([PlayerJoined::class]);
+
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['code' => 'ABCD', 'host_player_id' => $host->id]);
+    $room->players()->attach($host, [
+        'is_host' => true, 'is_connected' => true, 'turn_order' => 1, 'joined_at' => now(),
+    ]);
+    $player = Player::factory()->create();
+
+    $result = app(JoinRoom::class)->execute('ABCD', $player);
+
+    expect($result->id)->toBe($room->id)
+        ->and($room->fresh()->players)->toHaveCount(2); // host + joiner
+
+    Event::assertDispatched(PlayerJoined::class, function ($event) use ($room, $player) {
+        return $event->room->id === $room->id && $event->player->id === $player->id;
+    });
+});
+
+it('joins a room with case-insensitive code', function () {
+    Event::fake([PlayerJoined::class]);
+
+    $room = Room::factory()->create(['code' => 'WXYZ']);
+    $player = Player::factory()->create();
+
+    $result = app(JoinRoom::class)->execute('wxyz', $player);
+
+    expect($result->id)->toBe($room->id);
+});
+
+it('throws RoomNotFoundException for invalid code', function () {
+    $player = Player::factory()->create();
+
+    app(JoinRoom::class)->execute('ZZZZ', $player);
+})->throws(RoomNotFoundException::class);
+
+it('throws RoomFullException when room is at capacity', function () {
+    $host = Player::factory()->create();
+    $room = Room::factory()->create([
+        'host_player_id' => $host->id,
+        'max_players' => 2,
+    ]);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+
+    $player2 = Player::factory()->create();
+    $room->players()->attach($player2, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $player3 = Player::factory()->create();
+
+    app(JoinRoom::class)->execute($room->code, $player3);
+})->throws(RoomFullException::class);
+
+it('throws GameAlreadyStartedException when game is playing', function () {
+    $room = Room::factory()->create();
+    $room->state->transitionTo(Playing::class);
+
+    $player = Player::factory()->create();
+
+    app(JoinRoom::class)->execute($room->code, $player);
+})->throws(GameAlreadyStartedException::class);
+
+it('throws PlayerAlreadyInRoomException when joining a room twice', function () {
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $player = Player::factory()->create();
+
+    $room->players()->attach($player, [
+        'is_host' => false, 'is_connected' => true, 'turn_order' => 2, 'joined_at' => now(),
+    ]);
+
+    app(JoinRoom::class)->execute($room->code, $player);
+})->throws(PlayerAlreadyInRoomException::class);
+
+// --- LeaveRoom ---
+
+it('allows a player to leave a room', function () {
+    Event::fake([PlayerLeft::class]);
+
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $player = Player::factory()->create();
+
+    $room->players()->attach($host, [
+        'is_host' => true, 'is_connected' => true, 'turn_order' => 1, 'joined_at' => now(),
+    ]);
+    $room->players()->attach($player, [
+        'is_host' => false, 'is_connected' => true, 'turn_order' => 2, 'joined_at' => now(),
+    ]);
+
+    app(LeaveRoom::class)->execute($room, $player);
+
+    expect($room->fresh()->players)->toHaveCount(1);
+
+    Event::assertDispatched(PlayerLeft::class);
+});
+
+it('throws PlayerNotInRoomException when leaving a room the player is not in', function () {
+    $room = Room::factory()->create();
+    $player = Player::factory()->create();
+
+    app(LeaveRoom::class)->execute($room, $player);
+})->throws(PlayerNotInRoomException::class);
+
+// --- KickPlayer ---
+
+it('allows the host to kick a player', function () {
+    Event::fake([PlayerKicked::class]);
+
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $target = Player::factory()->create();
+
+    $room->players()->attach($host, [
+        'is_host' => true, 'is_connected' => true, 'turn_order' => 1, 'joined_at' => now(),
+    ]);
+    $room->players()->attach($target, [
+        'is_host' => false, 'is_connected' => true, 'turn_order' => 2, 'joined_at' => now(),
+    ]);
+
+    app(KickPlayer::class)->execute($room, $target, $host);
+
+    expect($room->fresh()->players)->toHaveCount(1);
+
+    Event::assertDispatched(PlayerKicked::class);
+});
+
+it('throws NotHostException when non-host tries to kick', function () {
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $player = Player::factory()->create();
+    $target = Player::factory()->create();
+
+    $room->players()->attach($target, [
+        'is_host' => false, 'is_connected' => true, 'turn_order' => 2, 'joined_at' => now(),
+    ]);
+
+    app(KickPlayer::class)->execute($room, $target, $player);
+})->throws(NotHostException::class);
+
+// --- StartGame ---
+
+it('starts a game and transitions room to playing', function () {
+    Event::fake([RoundStarted::class]);
+
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $player2 = Player::factory()->create();
+
+    $room->players()->attach($host, [
+        'is_host' => true, 'is_connected' => true, 'turn_order' => 1, 'joined_at' => now(),
+    ]);
+    $room->players()->attach($player2, [
+        'is_host' => false, 'is_connected' => true, 'turn_order' => 2, 'joined_at' => now(),
+    ]);
+
+    $engine = new FakeGameEngine;
+    $round = app(StartGame::class)->execute($room, $engine, $host);
+
+    expect($room->fresh()->state)->toBeInstanceOf(Playing::class)
+        ->and($round->round_number)->toBe(1)
+        ->and($round->room_id)->toBe($room->id);
+
+    Event::assertDispatched(RoundStarted::class);
+});
+
+it('throws NotHostException when non-host tries to start', function () {
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $nonHost = Player::factory()->create();
+
+    app(StartGame::class)->execute($room, new FakeGameEngine, $nonHost);
+})->throws(NotHostException::class);
+
+it('throws InsufficientPlayersException with too few players', function () {
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+
+    $room->players()->attach($host, [
+        'is_host' => true, 'is_connected' => true, 'turn_order' => 1, 'joined_at' => now(),
+    ]);
+
+    app(StartGame::class)->execute($room, new FakeGameEngine, $host);
+})->throws(InsufficientPlayersException::class);
+
+it('completes a round and finishes the game when engine says game over', function () {
+    Event::fake([RoundStarted::class, RoundFinished::class, GameFinished::class]);
+
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->state->transitionTo(Playing::class);
+
+    $engine = new FakeGameEngine;
+    $engine->gameShouldEnd = true;
+    $engine->scores = [$host->id => 10];
+
+    $round = $engine->startRound($room, 1);
+
+    app(CompleteRound::class)->execute($room, $engine, $round);
+
+    expect($round->fresh()->finished_at)->not->toBeNull();
+
+    Event::assertDispatched(GameFinished::class);
+});
+
+it('completes a round and starts the next round when game is not over', function () {
+    Event::fake([RoundStarted::class, RoundFinished::class, GameFinished::class]);
+
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->state->transitionTo(Playing::class);
+
+    $engine = new FakeGameEngine;
+    $engine->gameShouldEnd = false;
+    $engine->scores = [];
+
+    $round = $engine->startRound($room, 1);
+
+    app(CompleteRound::class)->execute($room, $engine, $round);
+
+    Event::assertDispatched(RoundFinished::class);
+    Event::assertDispatched(RoundStarted::class, fn ($e) => $e->round->round_number === 2);
+    Event::assertNotDispatched(GameFinished::class);
+});
+
+it('throws a helpful exception when completing a round after the room is finished', function () {
+    $host = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->state->transitionTo(Playing::class);
+
+    $engine = new FakeGameEngine;
+    $round = $engine->startRound($room, 1);
+
+    $room->state->transitionTo(Finished::class);
+
+    app(CompleteRound::class)->execute($room->fresh(), $engine, $round->fresh());
+})->throws(RoundCannotBeCompletedException::class);
+
+it('advances expired rounds server-side and emits timer elapsed event', function () {
+    Event::fake([RoundTimerElapsed::class, RoundFinished::class, RoundStarted::class]);
+
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $engine = new FakeGameEngine;
+    $engine->gameShouldEnd = false;
+    $round = app(StartGame::class)->execute($room, $engine, $host);
+    $round->update(['ends_at' => now()->subSecond()]);
+
+    $advanced = app(AdvanceExpiredRound::class)->execute($room->fresh(), $engine);
+
+    expect($advanced)->toBeTrue()
+        ->and($round->fresh()->finished_at)->not->toBeNull();
+
+    Event::assertDispatched(RoundTimerElapsed::class);
+    Event::assertDispatched(RoundFinished::class);
+    Event::assertDispatched(RoundStarted::class, fn ($event) => $event->round->round_number === 2);
+});
+
+it('does not advance rounds before the timer expires', function () {
+    Event::fake([RoundTimerElapsed::class, RoundFinished::class, RoundStarted::class]);
+
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $engine = new FakeGameEngine;
+    $round = app(StartGame::class)->execute($room, $engine, $host);
+    $round->update(['ends_at' => now()->addSeconds(30)]);
+
+    $advanced = app(AdvanceExpiredRound::class)->execute($room->fresh(), $engine);
+
+    expect($advanced)->toBeFalse()
+        ->and($round->fresh()->finished_at)->toBeNull();
+
+    Event::assertNotDispatched(RoundTimerElapsed::class);
+    Event::assertNotDispatched(RoundFinished::class);
+});
