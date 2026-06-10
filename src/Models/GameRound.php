@@ -15,6 +15,7 @@ use Illuminate\Support\Carbon;
  * @property string $status
  * @property array<string, mixed>|null $payload
  * @property Carbon|null $started_at
+ * @property Carbon|null $ends_at
  * @property Carbon|null $finished_at
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -34,6 +35,7 @@ class GameRound extends Model
             'round_number' => 'integer',
             'payload' => 'array',
             'started_at' => 'datetime',
+            'ends_at' => 'datetime',
             'finished_at' => 'datetime',
         ];
     }

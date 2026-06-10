@@ -7,9 +7,20 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 use LloydieG\LaravelLobbyKit\States\RoomState;
 use Spatie\ModelStates\HasStates;
 
+/**
+ * @property int $id
+ * @property string $code
+ * @property int $host_player_id
+ * @property RoomState $state
+ * @property int $max_players
+ * @property array<string, mixed>|null $settings
+ * @property Carbon|null $created_at
+ * @property Carbon|null $updated_at
+ */
 class Room extends Model
 {
     use HasFactory;

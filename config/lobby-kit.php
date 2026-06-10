@@ -112,4 +112,15 @@ return [
     */
     'allow_late_join' => false,
 
+    /*
+    |--------------------------------------------------------------------------
+    | Default Round Timer (seconds)
+    |--------------------------------------------------------------------------
+    |
+    | Optional server-side countdown applied by compatible game engines.
+    | Set to null or 0 to disable timed auto-advance by default.
+    |
+    */
+    'default_round_timer_seconds' => 0,
+
 ];

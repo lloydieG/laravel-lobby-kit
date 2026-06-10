@@ -2,13 +2,26 @@
 
 namespace LloydieG\LaravelLobbyKit\Models;
 
+use Illuminate\Auth\Authenticatable;
+use Illuminate\Contracts\Auth\Authenticatable as AuthenticatableContract;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
-class Player extends Model
+/**
+ * @property int $id
+ * @property string $token
+ * @property string|null $display_name
+ * @property int|null $user_id
+ * @property array<string, mixed>|null $metadata
+ * @property Carbon|null $created_at
+ * @property Carbon|null $updated_at
+ */
+class Player extends Model implements AuthenticatableContract
 {
+    use Authenticatable;
     use HasFactory;
 
     protected $guarded = [];
