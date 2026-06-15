@@ -176,6 +176,56 @@ it('throws PlayerNotInRoomException when leaving a room the player is not in', f
     app(LeaveRoom::class)->execute($room, $player);
 })->throws(PlayerNotInRoomException::class);
 
+it('allows reconnecting mid-round and preserves previous score history', function () {
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+
+    $room = Room::factory()->create(['code' => 'REJO', 'host_player_id' => $host->id]);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $room->state->transitionTo(Playing::class);
+    $engine = new WorkbenchDemoGameEngine;
+
+    $firstRound = $engine->startRound($room, 1);
+    $engine->submitTurn($firstRound, $host->id, ['choice' => 'A']);
+    $engine->submitTurn($firstRound, $guest->id, ['choice' => 'A']);
+    $firstRound->turns()->where('player_id', $guest->id)->update(['score' => 2]);
+    $firstRound->update(['finished_at' => now()]);
+
+    $secondRound = $engine->startRound($room, 2);
+
+    app(LeaveRoom::class)->execute($room->fresh(), $guest);
+
+    $roomPlayerTable = config('lobby-kit.table_prefix', 'lobby_kit_').'room_players';
+
+    expect($room->players()->count())->toBe(2)
+        ->and((bool) $room->players()->where('player_id', $guest->id)->first()?->pivot->is_connected)->toBeFalse();
+
+    $rejoinedRoom = app(JoinRoom::class)->execute($room->code, $guest);
+    $secondRound = $secondRound->fresh('turns');
+    $engine->submitTurn($secondRound, $guest->id, ['choice' => 'B']);
+
+    $latestMembership = $rejoinedRoom->fresh()->players()->where("{$roomPlayerTable}.player_id", $guest->id)->first();
+    $guestTurn = $secondRound->turns()->where('player_id', $guest->id)->first();
+    $firstRoundScore = $firstRound->fresh()->turns()->where('player_id', $guest->id)->value('score');
+
+    expect($latestMembership)->not->toBeNull()
+        ->and((bool) $latestMembership?->pivot->is_connected)->toBeTrue()
+        ->and($guestTurn?->submitted_at)->not->toBeNull()
+        ->and($firstRoundScore)->toBe(2);
+});
+
 // --- KickPlayer ---
 
 it('allows the host to kick a player', function () {
