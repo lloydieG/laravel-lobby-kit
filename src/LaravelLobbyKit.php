@@ -35,7 +35,7 @@ class LaravelLobbyKit
         app(KickPlayer::class)->execute($room, $target, $requestedBy);
     }
 
-    public function startGame(Room $room, GameEngine $engine, Player $requestedBy): GameRound
+    public function startGame(Room $room, GameEngine $engine, Player $requestedBy): ?GameRound
     {
         return app(StartGame::class)->execute($room, $engine, $requestedBy);
     }

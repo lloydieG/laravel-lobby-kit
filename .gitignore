@@ -40,3 +40,6 @@ workbench/database/database.sqlite
 # Vite build output
 /public/build
 
+# AI
+.ai/
+/.ai/mcp/mcp.json

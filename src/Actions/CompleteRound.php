@@ -44,6 +44,12 @@ class CompleteRound
 
         if ($engine->isGameOver($room)) {
             $results = $engine->getFinalResults($room);
+            $winnerPlayerId = (int) ($results[0]['player_id'] ?? 0);
+            $settings = is_array($room->settings) ? $room->settings : [];
+            $settings['final_results'] = $results;
+            $settings['winner_player_id'] = $winnerPlayerId > 0 ? $winnerPlayerId : null;
+
+            $room->update(['settings' => $settings]);
             $room->state->transitionTo(Finished::class);
 
             event(new GameFinished($room, $results));
