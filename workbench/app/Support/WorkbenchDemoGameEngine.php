@@ -25,6 +25,8 @@ class WorkbenchDemoGameEngine implements GameEngine
             'minPlayers' => 2,
             'maxRounds' => 5,
             'round_timer_seconds' => 30,
+            'prompt_collection_seconds' => 120,
+            'prompts_per_player' => 2,
             // Consumers can override with room settings like custom_prompts during a creation phase.
             'custom_prompts' => [],
         ];
@@ -41,6 +43,7 @@ class WorkbenchDemoGameEngine implements GameEngine
             'payload' => [
                 'prompt' => $scenario['prompt'],
                 'options' => $scenario['options'],
+                'author_player_id' => $scenario['author_player_id'] ?? null,
             ],
             'started_at' => now(),
             'ends_at' => $this->resolveRoundDeadline($room),
@@ -97,6 +100,12 @@ class WorkbenchDemoGameEngine implements GameEngine
      */
     public function calculateScores(GameRound $round): array
     {
+        $authorPlayerId = (int) data_get($round->payload, 'author_player_id', 0);
+
+        if ($authorPlayerId > 0) {
+            return $this->calculateSplitVoteScores($round, $authorPlayerId);
+        }
+
         $submittedTurns = $round->turns->filter(
             fn (GameRoundTurn $turn): bool => $turn->submitted_at !== null
         );
@@ -130,6 +139,46 @@ class WorkbenchDemoGameEngine implements GameEngine
 
             return [$turn->player_id => $points];
         })->all();
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    private function calculateSplitVoteScores(GameRound $round, int $authorPlayerId): array
+    {
+        $scores = $round->turns
+            ->mapWithKeys(fn (GameRoundTurn $turn): array => [$turn->player_id => 0])
+            ->all();
+
+        if (! array_key_exists($authorPlayerId, $scores)) {
+            return $scores;
+        }
+
+        $submittedTurns = $round->turns->filter(
+            fn (GameRoundTurn $turn): bool => $turn->submitted_at !== null
+        );
+
+        $allowedChoices = array_values($this->allowedChoices($round));
+
+        if (count($allowedChoices) < 2 || $submittedTurns->isEmpty()) {
+            return $scores;
+        }
+
+        $choiceCounts = $submittedTurns
+            ->map(fn (GameRoundTurn $turn): string => (string) data_get($turn->payload, 'choice', ''))
+            ->filter(fn (string $choice): bool => in_array($choice, $allowedChoices, true))
+            ->countBy();
+
+        $firstChoice = $allowedChoices[0];
+        $secondChoice = $allowedChoices[1];
+        $splitScore = min(
+            (int) ($choiceCounts[$firstChoice] ?? 0),
+            (int) ($choiceCounts[$secondChoice] ?? 0),
+        );
+
+        $scores[$authorPlayerId] = $splitScore;
+
+        return $scores;
     }
 
     public function isGameOver(Room $room): bool
@@ -166,7 +215,7 @@ class WorkbenchDemoGameEngine implements GameEngine
     }
 
     /**
-     * @return array{prompt: string, options: array<string, string>}
+     * @return array{prompt: string, options: array<string, string>, author_player_id?: int}
      */
     private function scenarioForRound(Room $room, int $roundNumber): array
     {
@@ -179,7 +228,7 @@ class WorkbenchDemoGameEngine implements GameEngine
     }
 
     /**
-     * @return array<int, array{prompt: string, options: array<string, string>}>
+     * @return array<int, array{prompt: string, options: array<string, string>, author_player_id?: int}>
      */
     private function defaultPromptPool(): array
     {
@@ -224,12 +273,16 @@ class WorkbenchDemoGameEngine implements GameEngine
 
     /**
      * @param  array<int, mixed>  $promptPool
-     * @return array<int, array{prompt: string, options: array<string, string>}>
+     * @return array<int, array{prompt: string, options: array<string, string>, author_player_id?: int}>
      */
     private function normalizePromptPool(array $promptPool): array
     {
         return collect($promptPool)
             ->map(function (mixed $entry): ?array {
+                if (is_string($entry)) {
+                    return $this->scenarioFromPromptText($entry);
+                }
+
                 if (! is_array($entry)) {
                     return null;
                 }
@@ -261,11 +314,46 @@ class WorkbenchDemoGameEngine implements GameEngine
                 return [
                     'prompt' => $prompt,
                     'options' => $options,
+                    'author_player_id' => (int) ($entry['author_player_id'] ?? 0),
                 ];
             })
             ->filter()
             ->values()
             ->all();
+    }
+
+    /**
+     * @return array{prompt: string, options: array<string, string>}|null
+     */
+    private function scenarioFromPromptText(string $promptText): ?array
+    {
+        $trimmedPrompt = trim($promptText);
+
+        if ($trimmedPrompt === '') {
+            return null;
+        }
+
+        $parts = preg_split('/\s+or\s+/i', $trimmedPrompt, 2);
+
+        if (is_array($parts) && count($parts) === 2) {
+            $leftOption = trim($parts[0], " \t\n\r\0\x0B?.,!");
+            $rightOption = trim($parts[1], " \t\n\r\0\x0B?.,!");
+
+            if ($leftOption !== '' && $rightOption !== '') {
+                return [
+                    'prompt' => $trimmedPrompt,
+                    'options' => [
+                        'A' => $leftOption,
+                        'B' => $rightOption,
+                    ],
+                ];
+            }
+        }
+
+        return [
+            'prompt' => $trimmedPrompt,
+            'options' => $this->fallbackScenario()['options'],
+        ];
     }
 
     /**

@@ -85,13 +85,17 @@ Route::middleware(['web', EnsureGuestPlayer::class])->group(function (): void {
         $room = Room::query()->where('code', strtoupper($code))->firstOrFail();
 
         try {
-            app(StartGame::class)->execute($room, new WorkbenchDemoGameEngine, $currentPlayer);
+            $round = app(StartGame::class)->execute($room, new WorkbenchDemoGameEngine, $currentPlayer);
         } catch (LobbyKitException $exception) {
             return back()->with('error', $exception->getMessage());
         }
 
+        $status = $round === null
+            ? 'Game started. Prompt collection is now active.'
+            : 'Game started. Round 1 is live.';
+
         return redirect()->route('workbench.play', ['code' => $room->code])
-            ->with('status', 'Game started. Round 1 is live.');
+            ->with('status', $status);
     })->name('workbench.play.start');
 
     Route::post('/play/{code}/submit', function (Request $request, string $code): RedirectResponse {

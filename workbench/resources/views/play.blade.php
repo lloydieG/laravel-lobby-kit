@@ -67,24 +67,32 @@
 </div>
 @livewireScripts
 <script>
-    const realtimeBadge = document.getElementById('realtime-badge');
+    (() => {
+        const realtimeBadge = document.getElementById('realtime-badge');
 
-    const paintRealtimeBadge = (detail) => {
-        if (!realtimeBadge || !detail) {
-            return;
+        const paintRealtimeBadge = (detail) => {
+            if (!realtimeBadge || !detail) {
+                return;
+            }
+
+            const enabled = detail.enabled === true;
+            const reason = detail.reason ? ` (${detail.reason})` : '';
+
+            realtimeBadge.textContent = enabled ? `enabled${reason}` : `disabled${reason}`;
+            realtimeBadge.className = enabled
+                ? 'inline-flex items-center rounded bg-green-100 px-2 py-0.5 text-green-800'
+                : 'inline-flex items-center rounded bg-red-100 px-2 py-0.5 text-red-800';
+        };
+
+        paintRealtimeBadge(window.LobbyKitRealtime ?? null);
+
+        if (window.__lobbyKitRealtimeListener) {
+            window.removeEventListener('lobby-kit:realtime-status', window.__lobbyKitRealtimeListener);
         }
 
-        const enabled = detail.enabled === true;
-        const reason = detail.reason ? ` (${detail.reason})` : '';
-
-        realtimeBadge.textContent = enabled ? `enabled${reason}` : `disabled${reason}`;
-        realtimeBadge.className = enabled
-            ? 'inline-flex items-center rounded bg-green-100 px-2 py-0.5 text-green-800'
-            : 'inline-flex items-center rounded bg-red-100 px-2 py-0.5 text-red-800';
-    };
-
-    paintRealtimeBadge(window.LobbyKitRealtime ?? null);
-    window.addEventListener('lobby-kit:realtime-status', (event) => paintRealtimeBadge(event.detail));
+        window.__lobbyKitRealtimeListener = (event) => paintRealtimeBadge(event.detail);
+        window.addEventListener('lobby-kit:realtime-status', window.__lobbyKitRealtimeListener);
+    })();
 </script>
 </body>
 </html>
