@@ -156,19 +156,30 @@ class AdvancePromptCollection
         $promptText = trim((string) ($prompt['prompt'] ?? ''));
         $rawOptions = is_array($prompt['options'] ?? null) ? $prompt['options'] : [];
 
-        $left = trim((string) ($rawOptions['A'] ?? ''));
-        $right = trim((string) ($rawOptions['B'] ?? ''));
+        $options = [];
 
-        if ($promptText === '' || $left === '' || $right === '') {
+        foreach ($rawOptions as $key => $value) {
+            $optionKey = trim((string) $key);
+            $label = trim((string) $value);
+
+            if ($optionKey === '' || $label === '') {
+                continue;
+            }
+
+            $options[$optionKey] = $label;
+        }
+
+        if (count($options) < 2) {
             return null;
+        }
+
+        if ($promptText === '') {
+            $promptText = 'Choose one option: '.implode(' | ', array_values($options));
         }
 
         return [
             'prompt' => $promptText,
-            'options' => [
-                'A' => $left,
-                'B' => $right,
-            ],
+            'options' => $options,
             'author_player_id' => (int) ($prompt['author_player_id'] ?? $defaultAuthorPlayerId),
         ];
     }
