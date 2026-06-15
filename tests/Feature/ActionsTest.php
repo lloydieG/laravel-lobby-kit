@@ -360,6 +360,81 @@ it('starts round one once all players submit required creation prompts', functio
     Event::assertDispatched(RoundStarted::class, fn ($event) => $event->round->round_number === 1);
 });
 
+it('accepts prompt submissions with three or more options for game-agnostic flows', function () {
+    Event::fake([PromptCollectionStarted::class, PromptScenarioSubmitted::class, RoundStarted::class]);
+
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $engine = new WorkbenchDemoGameEngine;
+    app(StartGame::class)->execute($room, $engine, $host);
+
+    expect(app(SubmitPromptScenario::class)->executeWithOptions(
+        room: $room->fresh(),
+        engine: $engine,
+        player: $host,
+        options: [
+            'X' => 'Play stealth',
+            'Y' => 'Play chaos',
+            'Z' => 'Play diplomacy',
+        ],
+        prompt: 'How should this round be played?',
+    ))->toBeFalse();
+
+    expect(app(SubmitPromptScenario::class)->executeWithOptions(
+        room: $room->fresh(),
+        engine: $engine,
+        player: $host,
+        options: [
+            'A' => 'Use emojis only',
+            'B' => 'Use one-word clues',
+            'C' => 'Use rhymes only',
+        ],
+        prompt: 'Pick one communication mode',
+    ))->toBeFalse();
+
+    expect(app(SubmitPromptScenario::class)->executeWithOptions(
+        room: $room->fresh(),
+        engine: $engine,
+        player: $guest,
+        options: [
+            1 => 'Co-op',
+            2 => 'Versus',
+            3 => 'Teams',
+        ],
+        prompt: 'Preferred format?',
+    ))->toBeFalse();
+
+    $advanced = app(SubmitPromptScenario::class)->executeWithOptions(
+        room: $room->fresh(),
+        engine: $engine,
+        player: $guest,
+        options: [
+            'L' => 'Quick round',
+            'M' => 'Normal round',
+            'N' => 'Long round',
+        ],
+        prompt: 'Choose the pacing',
+    );
+
+    expect($advanced)->toBeTrue()
+        ->and($room->fresh()->settings['phase'])->toBe('rounds')
+        ->and($room->fresh()->currentRound()?->payload['options'])->toHaveCount(3);
+});
+
 it('advances prompt collection on server timeout when players are still missing prompts', function () {
     Event::fake([PromptCollectionStarted::class, PromptCollectionElapsed::class, RoundStarted::class]);
 
