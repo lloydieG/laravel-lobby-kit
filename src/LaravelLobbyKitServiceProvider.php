@@ -2,9 +2,11 @@
 
 namespace LloydieG\LaravelLobbyKit;
 
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Broadcast;
 use LloydieG\LaravelLobbyKit\Channels\RoomChannel;
+use LloydieG\LaravelLobbyKit\Commands\CleanupOldGamesCommand;
 use LloydieG\LaravelLobbyKit\Commands\LaravelLobbyKitCommand;
 use LloydieG\LaravelLobbyKit\Contracts\PlayerResolver;
 use LloydieG\LaravelLobbyKit\Contracts\RoomManager;
@@ -32,7 +34,10 @@ class LaravelLobbyKitServiceProvider extends PackageServiceProvider
                 'create_lobby_kit_game_round_turns_table',
             ])
             ->runsMigrations()
-            ->hasCommands([LaravelLobbyKitCommand::class]);
+            ->hasCommands([
+                LaravelLobbyKitCommand::class,
+                CleanupOldGamesCommand::class,
+            ]);
     }
 
     public function packageRegistered(): void
@@ -46,6 +51,17 @@ class LaravelLobbyKitServiceProvider extends PackageServiceProvider
 
     public function packageBooted(): void
     {
+        $this->app->booted(function (): void {
+            if (! $this->app->runningInConsole()) {
+                return;
+            }
+
+            $this->app->make(Schedule::class)
+                ->command('lobby-kit:cleanup-old-games')
+                ->dailyAt((string) config('lobby-kit.cleanup_schedule_time', '02:00'))
+                ->withoutOverlapping();
+        });
+
         $broadcastMiddleware = array_values(array_unique([
             ...config('lobby-kit.route_middleware', ['web']),
             EnsureGuestPlayer::class,

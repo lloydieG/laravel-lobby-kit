@@ -6,6 +6,7 @@ use LloydieG\LaravelLobbyKit\Contracts\RoomManager;
 use LloydieG\LaravelLobbyKit\Exceptions\PlayerAlreadyInRoomException;
 use LloydieG\LaravelLobbyKit\Models\Player;
 use LloydieG\LaravelLobbyKit\Models\Room;
+use LloydieG\LaravelLobbyKit\States\Playing;
 
 class DefaultRoomManager implements RoomManager
 {
@@ -42,8 +43,21 @@ class DefaultRoomManager implements RoomManager
 
     public function addPlayer(Room $room, Player $player): void
     {
-        if ($room->players()->where('player_id', $player->id)->exists()) {
-            throw PlayerAlreadyInRoomException::forPlayerAndRoom($player, $room);
+        $existingMembership = $room->players()
+            ->where('player_id', $player->id)
+            ->first();
+
+        if ($existingMembership !== null) {
+            if ((bool) ($existingMembership->pivot->is_connected ?? false)) {
+                throw PlayerAlreadyInRoomException::forPlayerAndRoom($player, $room);
+            }
+
+            $room->players()->updateExistingPivot($player->id, [
+                'is_connected' => true,
+                'joined_at' => now(),
+            ]);
+
+            return;
         }
 
         $nextOrder = $room->players()->count() + 1;
@@ -58,6 +72,14 @@ class DefaultRoomManager implements RoomManager
 
     public function removePlayer(Room $room, Player $player): void
     {
+        if ($this->shouldKeepMembershipForReconnect($room)) {
+            $room->players()->updateExistingPivot($player->id, [
+                'is_connected' => false,
+            ]);
+
+            return;
+        }
+
         $room->players()->detach($player);
     }
 
@@ -74,5 +96,11 @@ class DefaultRoomManager implements RoomManager
     public function playerCount(Room $room): int
     {
         return $room->players()->count();
+    }
+
+    private function shouldKeepMembershipForReconnect(Room $room): bool
+    {
+        return $room->state instanceof Playing
+            && $room->currentRound()?->finished_at === null;
     }
 }

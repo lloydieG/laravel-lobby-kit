@@ -3,7 +3,6 @@
 namespace LloydieG\LaravelLobbyKit\Actions;
 
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use LloydieG\LaravelLobbyKit\Contracts\GameEngine;
 use LloydieG\LaravelLobbyKit\Events\PromptCollectionElapsed;

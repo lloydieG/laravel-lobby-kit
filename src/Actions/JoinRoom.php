@@ -29,11 +29,13 @@ class JoinRoom
             throw RoomNotFoundException::forCode($code);
         }
 
-        if (! $room->state->canJoin()) {
+        $isExistingMember = $room->players()->where('player_id', $player->id)->exists();
+
+        if (! $isExistingMember && ! $room->state->canJoin()) {
             throw GameAlreadyStartedException::forRoom($room);
         }
 
-        if ($this->roomManager->isFull($room)) {
+        if (! $isExistingMember && $this->roomManager->isFull($room)) {
             throw RoomFullException::forRoom($room);
         }
 
