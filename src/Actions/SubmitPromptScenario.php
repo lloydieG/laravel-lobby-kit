@@ -2,6 +2,7 @@
 
 namespace LloydieG\LaravelLobbyKit\Actions;
 
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use LloydieG\LaravelLobbyKit\Contracts\GameEngine;
 use LloydieG\LaravelLobbyKit\Events\PromptScenarioSubmitted;
@@ -55,10 +56,10 @@ class SubmitPromptScenario
             $settings = $this->validatedPromptCollectionSettings($lockedRoom);
             $promptCollection = $this->promptCollectionState($settings);
 
-            $requiredPerPlayer = max(1, (int) ($promptCollection['required_per_player'] ?? 2));
+            $requiredPerPlayer = max(1, (int) $promptCollection->get('required_per_player', 2));
             /** @var array<string, array<int, array<string, mixed>>> $submissions */
-            $submissions = $this->normalizeSubmissions($promptCollection['submissions'] ?? []);
-            $playerPrompts = $this->appendPlayerPrompt(
+            $submissions = $this->normalizeSubmissions($promptCollection->get('submissions', []));
+            [$submissions, $playerPrompts] = $this->appendPlayerPrompt(
                 submissions: $submissions,
                 player: $player,
                 requiredPerPlayer: $requiredPerPlayer,
@@ -66,9 +67,11 @@ class SubmitPromptScenario
                 prompt: $prompt,
             );
 
-            $promptCollection['submissions'] = $submissions;
-            $settings['prompt_collection'] = $promptCollection;
-            $lockedRoom->update(['settings' => $settings]);
+            $lockedRoom->update([
+                'settings' => $settings
+                    ->put('prompt_collection', $promptCollection->put('submissions', $submissions)->all())
+                    ->all(),
+            ]);
 
             [$completedPlayers, $totalPlayers] = $this->submissionProgress($lockedRoom, $submissions, $requiredPerPlayer);
 
@@ -91,28 +94,19 @@ class SubmitPromptScenario
      */
     private function normalizeOptions(array $options, string $validationMessage): array
     {
-        $normalized = [];
-        $seenValues = [];
-
-        foreach ($options as $key => $value) {
-            $label = trim((string) $value);
-
-            if ($label === '') {
-                continue;
-            }
-
-            $valueFingerprint = strtolower($label);
-
-            if (isset($seenValues[$valueFingerprint])) {
-                continue;
-            }
-
-            $optionKey = trim((string) $key);
-            $normalizedKey = $optionKey !== '' ? $optionKey : (string) (count($normalized) + 1);
-
-            $normalized[$normalizedKey] = $label;
-            $seenValues[$valueFingerprint] = true;
-        }
+        /** @var array<string, string> $normalized */
+        $normalized = collect($options)
+            ->map(fn (mixed $value, mixed $key): array => [
+                'key' => trim((string) $key),
+                'label' => trim((string) $value),
+            ])
+            ->filter(fn (array $option): bool => $option['label'] !== '')
+            ->unique(fn (array $option): string => strtolower($option['label']))
+            ->values()
+            ->mapWithKeys(fn (array $option, int $index): array => [
+                ($option['key'] !== '' ? $option['key'] : (string) ($index + 1)) => $option['label'],
+            ])
+            ->all();
 
         if (count($normalized) < 2) {
             throw new LobbyKitException($validationMessage);
@@ -121,6 +115,9 @@ class SubmitPromptScenario
         return $normalized;
     }
 
+    /**
+     * @param  array<string, string>  $options
+     */
     private function buildPromptText(array $options, ?string $prompt): string
     {
         $explicitPrompt = trim((string) $prompt);
@@ -154,14 +151,12 @@ class SubmitPromptScenario
         return $lockedRoom;
     }
 
-    /**
-     * @return array<string, mixed>
-     */
-    private function validatedPromptCollectionSettings(Room $room): array
+    /** @return Collection<string, mixed> */
+    private function validatedPromptCollectionSettings(Room $room): Collection
     {
-        $settings = is_array($room->settings) ? $room->settings : [];
+        $settings = collect(is_array($room->settings) ? $room->settings : []);
 
-        if (($settings['phase'] ?? null) !== 'prompt_collection') {
+        if ($settings->get('phase') !== 'prompt_collection') {
             throw new LobbyKitException('Prompt collection is not active for this room.');
         }
 
@@ -169,44 +164,44 @@ class SubmitPromptScenario
     }
 
     /**
-     * @param  array<string, mixed>  $settings
-     * @return array<string, mixed>
+     * @param  Collection<string, mixed>  $settings
+     * @return Collection<string, mixed>
      */
-    private function promptCollectionState(array $settings): array
+    private function promptCollectionState(Collection $settings): Collection
     {
-        $promptCollection = $settings['prompt_collection'] ?? [];
+        $promptCollection = $settings->get('prompt_collection', []);
 
-        return is_array($promptCollection) ? $promptCollection : [];
+        return collect(is_array($promptCollection) ? $promptCollection : []);
     }
 
     /**
      * @param  array<int|string, array<int, array<string, mixed>>>  $submissions
      * @param  array<string, string>  $options
-     * @return array<int, array<string, mixed>>
+     * @return array{array<int|string, array<int, array<string, mixed>>>, array<int, array<string, mixed>>}
      */
     private function appendPlayerPrompt(
-        array &$submissions,
+        array $submissions,
         Player $player,
         int $requiredPerPlayer,
         array $options,
         ?string $prompt,
     ): array {
         $playerKey = (string) $player->id;
-        $playerPrompts = $submissions[$playerKey] ?? [];
+        $playerPrompts = collect($submissions[$playerKey] ?? []);
 
-        if (count($playerPrompts) >= $requiredPerPlayer) {
+        if ($playerPrompts->count() >= $requiredPerPlayer) {
             throw new LobbyKitException('You already submitted all required scenarios for this game.');
         }
 
-        $playerPrompts[] = [
+        $updatedPlayerPrompts = $playerPrompts->push([
             'prompt' => $this->buildPromptText($options, $prompt),
             'options' => $options,
             'author_player_id' => $player->id,
-        ];
+        ])->values()->all();
 
-        $submissions[$playerKey] = $playerPrompts;
+        $submissions[$playerKey] = $updatedPlayerPrompts;
 
-        return $playerPrompts;
+        return [$submissions, $updatedPlayerPrompts];
     }
 
     /**
@@ -218,11 +213,10 @@ class SubmitPromptScenario
         $playerTable = $room->players()->getRelated()->getTable();
         $playerIds = $room->players()
             ->pluck("{$playerTable}.id")
-            ->map(static fn ($id): int => (int) $id)
-            ->all();
+            ->map(static fn ($id): int => (int) $id);
 
-        $totalPlayers = count($playerIds);
-        $completedPlayers = collect($playerIds)
+        $totalPlayers = $playerIds->count();
+        $completedPlayers = $playerIds
             ->filter(fn (int $playerId): bool => count($submissions[(string) $playerId] ?? []) >= $requiredPerPlayer)
             ->count();
 
@@ -238,30 +232,37 @@ class SubmitPromptScenario
             return [];
         }
 
-        $normalized = [];
-
-        foreach ($submissions as $playerId => $playerPrompts) {
-            if (! is_array($playerPrompts)) {
-                continue;
-            }
-
-            $normalized[(string) $playerId] = collect($playerPrompts)
-                ->map(function (mixed $prompt): ?array {
-                    if (! is_array($prompt)) {
-                        return null;
-                    }
-
-                    return [
-                        'prompt' => (string) ($prompt['prompt'] ?? ''),
-                        'options' => is_array($prompt['options'] ?? null) ? $prompt['options'] : [],
-                        'author_player_id' => (int) ($prompt['author_player_id'] ?? 0),
-                    ];
-                })
-                ->filter(fn (?array $prompt): bool => $prompt !== null)
-                ->values()
-                ->all();
-        }
+        /** @var array<string, array<int, array<string, mixed>>> $normalized */
+        $normalized = collect($submissions)
+            ->filter(fn (mixed $playerPrompts): bool => is_array($playerPrompts))
+            ->mapWithKeys(fn (mixed $playerPrompts, mixed $playerId): array => [
+                (string) $playerId => collect($playerPrompts)
+                    ->map(fn (mixed $prompt): ?array => $this->normalizePromptPayload($prompt))
+                    ->filter(fn (?array $prompt): bool => $prompt !== null)
+                    ->values()
+                    ->all(),
+            ])
+            ->all();
 
         return $normalized;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function normalizePromptPayload(mixed $prompt): ?array
+    {
+        if (! is_array($prompt)) {
+            return null;
+        }
+
+        return [
+            'prompt' => (string) ($prompt['prompt'] ?? ''),
+            'options' => collect(is_array($prompt['options'] ?? null) ? $prompt['options'] : [])
+                ->mapWithKeys(fn (mixed $value, mixed $key): array => [trim((string) $key) => trim((string) $value)])
+                ->filter(fn (string $value, string $key): bool => $key !== '' && $value !== '')
+                ->all(),
+            'author_player_id' => (int) ($prompt['author_player_id'] ?? 0),
+        ];
     }
 }

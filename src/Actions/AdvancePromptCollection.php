@@ -3,6 +3,7 @@
 namespace LloydieG\LaravelLobbyKit\Actions;
 
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use LloydieG\LaravelLobbyKit\Contracts\GameEngine;
 use LloydieG\LaravelLobbyKit\Events\PromptCollectionElapsed;
@@ -26,66 +27,65 @@ class AdvancePromptCollection
                 return false;
             }
 
-            $settings = is_array($lockedRoom->settings) ? $lockedRoom->settings : [];
+            $settings = collect(is_array($lockedRoom->settings) ? $lockedRoom->settings : []);
 
-            if (($settings['phase'] ?? null) !== 'prompt_collection') {
+            if ($settings->get('phase') !== 'prompt_collection') {
                 return false;
             }
 
-            $promptCollection = is_array($settings['prompt_collection'] ?? null)
-                ? $settings['prompt_collection']
-                : [];
+            $promptCollection = collect($settings->get('prompt_collection', []));
 
-            $requiredPerPlayer = max(1, (int) ($promptCollection['required_per_player'] ?? 2));
-            $submissions = $this->normalizeSubmissions($promptCollection['submissions'] ?? []);
+            $requiredPerPlayer = max(1, (int) $promptCollection->get('required_per_player', 2));
+            $submissions = $this->normalizeSubmissions($promptCollection->get('submissions', []));
 
             $playerTable = $lockedRoom->players()->getRelated()->getTable();
 
             $playerIds = $lockedRoom->players()
                 ->orderBy(config('lobby-kit.table_prefix', 'lobby_kit_').'room_players.turn_order')
                 ->pluck("{$playerTable}.id")
-                ->map(static fn ($id): int => (int) $id)
-                ->all();
+                ->map(static fn ($id): int => (int) $id);
 
-            $totalPlayers = count($playerIds);
-
-            if ($totalPlayers === 0) {
+            if ($playerIds->isEmpty()) {
                 return false;
             }
 
-            $completedPlayers = collect($playerIds)
+            $totalPlayers = $playerIds->count();
+
+            $completedPlayers = $playerIds
                 ->filter(fn (int $playerId): bool => count($submissions[(string) $playerId] ?? []) >= $requiredPerPlayer)
                 ->count();
 
-            $expired = $this->isPromptCollectionExpired($promptCollection['ends_at'] ?? null);
+            $expired = $this->isPromptCollectionExpired($promptCollection->get('ends_at'));
 
             if (! $expired && $completedPlayers < $totalPlayers) {
                 return false;
             }
 
-            $customPrompts = [];
+            /** @var list<array<string, mixed>> $customPrompts */
+            $customPrompts = $playerIds
+                ->map(function (int $playerId) use ($submissions, $requiredPerPlayer): array {
+                    return collect($submissions[(string) $playerId] ?? [])
+                        ->take($requiredPerPlayer)
+                        ->map(fn (array $prompt): ?array => $this->normalizePromptEntry($prompt, $playerId))
+                        ->filter(fn (?array $prompt): bool => $prompt !== null)
+                        ->values()
+                        ->all();
+                })
+                ->collapse()
+                ->values()
+                ->all();
 
-            foreach ($playerIds as $playerId) {
-                $playerPrompts = array_slice($submissions[(string) $playerId] ?? [], 0, $requiredPerPlayer);
-
-                foreach ($playerPrompts as $prompt) {
-                    $normalizedPrompt = $this->normalizePromptEntry($prompt, $playerId);
-
-                    if ($normalizedPrompt !== null) {
-                        $customPrompts[] = $normalizedPrompt;
-                    }
-                }
-            }
-
-            $settings['phase'] = 'rounds';
-            unset($settings['prompt_collection']);
+            $nextSettings = $settings
+                ->except(['prompt_collection'])
+                ->put('phase', 'rounds');
 
             if ($customPrompts !== []) {
-                $settings['custom_prompts'] = $customPrompts;
-                $settings['maxRounds'] = count($customPrompts);
+                $nextSettings = $nextSettings
+                    ->put('custom_prompts', $customPrompts)
+                    ->put('maxRounds', count($customPrompts));
             }
 
-            $lockedRoom->update(['settings' => $settings]);
+            $lockedRoom->update(['settings' => $nextSettings->all()]);
 
             if ($expired) {
                 event(new PromptCollectionElapsed($lockedRoom));
@@ -120,31 +120,40 @@ class AdvancePromptCollection
             return [];
         }
 
-        $normalized = [];
-
-        foreach ($submissions as $playerId => $playerPrompts) {
-            if (! is_array($playerPrompts)) {
-                continue;
-            }
-
-            $normalized[(string) $playerId] = collect($playerPrompts)
-                ->map(function (mixed $prompt): ?array {
-                    if (! is_array($prompt)) {
-                        return null;
-                    }
-
-                    return [
-                        'prompt' => (string) ($prompt['prompt'] ?? ''),
-                        'options' => is_array($prompt['options'] ?? null) ? $prompt['options'] : [],
-                        'author_player_id' => (int) ($prompt['author_player_id'] ?? 0),
-                    ];
-                })
-                ->filter(fn (?array $prompt): bool => $prompt !== null)
-                ->values()
-                ->all();
-        }
+        /** @var array<string, array<int, array<string, mixed>>> $normalized */
+        $normalized = collect($submissions)
+            ->filter(fn (mixed $playerPrompts): bool => is_array($playerPrompts))
+            ->mapWithKeys(fn (mixed $playerPrompts, mixed $playerId): array => [
+                (string) $playerId => collect($playerPrompts)
+                    ->map(fn (mixed $prompt): ?array => $this->normalizePromptPayload($prompt))
+                    ->filter(fn (?array $prompt): bool => $prompt !== null)
+                    ->values()
+                    ->all(),
+            ])
+            ->all();
 
         return $normalized;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function normalizePromptPayload(mixed $prompt): ?array
+    {
+        if (! is_array($prompt)) {
+            return null;
+        }
+
+        $rawOptions = is_array($prompt['options'] ?? null) ? $prompt['options'] : [];
+
+        return [
+            'prompt' => (string) ($prompt['prompt'] ?? ''),
+            'options' => collect($rawOptions)
+                ->mapWithKeys(fn (mixed $value, mixed $key): array => [trim((string) $key) => trim((string) $value)])
+                ->filter(fn (string $value, string $key): bool => $key !== '' && $value !== '')
+                ->all(),
+            'author_player_id' => (int) ($prompt['author_player_id'] ?? 0),
+        ];
     }
 
     /**
@@ -156,18 +165,11 @@ class AdvancePromptCollection
         $promptText = trim((string) ($prompt['prompt'] ?? ''));
         $rawOptions = is_array($prompt['options'] ?? null) ? $prompt['options'] : [];
 
-        $options = [];
-
-        foreach ($rawOptions as $key => $value) {
-            $optionKey = trim((string) $key);
-            $label = trim((string) $value);
-
-            if ($optionKey === '' || $label === '') {
-                continue;
-            }
-
-            $options[$optionKey] = $label;
-        }
+        /** @var array<string, string> $options */
+        $options = collect($rawOptions)
+            ->mapWithKeys(fn (mixed $value, mixed $key): array => [trim((string) $key) => trim((string) $value)])
+            ->filter(fn (string $value, string $key): bool => $key !== '' && $value !== '')
+            ->all();
 
         if (count($options) < 2) {
             return null;

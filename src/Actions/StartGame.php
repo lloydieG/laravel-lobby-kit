@@ -2,6 +2,7 @@
 
 namespace LloydieG\LaravelLobbyKit\Actions;
 
+use Illuminate\Support\Collection;
 use LloydieG\LaravelLobbyKit\Contracts\GameEngine;
 use LloydieG\LaravelLobbyKit\Events\PromptCollectionStarted;
 use LloydieG\LaravelLobbyKit\Events\RoundStarted;
@@ -32,39 +33,40 @@ class StartGame
             );
         }
 
-        $existingSettings = is_array($room->settings) ? $room->settings : [];
-        $settings = array_replace($engine->defaultSettings(), $existingSettings);
+        $settings = collect($engine->defaultSettings())
+            ->merge($this->roomSettings($room))
+            ->except(['final_results', 'winner_player_id']);
 
-        // Ensure a fresh lifecycle snapshot when starting/restarting a game.
-        unset($settings['final_results'], $settings['winner_player_id']);
-        $minPlayers = $settings['minPlayers'] ?? 2;
+        $minPlayers = (int) $settings->get('minPlayers', 2);
 
         if ($room->players()->count() < $minPlayers) {
             throw InsufficientPlayersException::forRoom($room, $minPlayers);
         }
 
-        $promptCollectionSeconds = max(0, (int) ($settings['prompt_collection_seconds'] ?? 0));
-        $promptsPerPlayer = max(0, (int) ($settings['prompts_per_player'] ?? 0));
+        $promptCollectionSeconds = max(0, (int) $settings->get('prompt_collection_seconds', 0));
+        $promptsPerPlayer = max(0, (int) $settings->get('prompts_per_player', 0));
 
         if ($promptCollectionSeconds > 0 && $promptsPerPlayer > 0) {
-            $settings['phase'] = 'prompt_collection';
-            $settings['prompt_collection'] = [
-                'required_per_player' => $promptsPerPlayer,
-                'ends_at' => now()->addSeconds($promptCollectionSeconds)->toIso8601String(),
-                'submissions' => [],
-            ];
+            $settings = $settings
+                ->put('phase', 'prompt_collection')
+                ->put('prompt_collection', [
+                    'required_per_player' => $promptsPerPlayer,
+                    'ends_at' => now()->addSeconds($promptCollectionSeconds)->toIso8601String(),
+                    'submissions' => [],
+                ]);
         } else {
-            $settings['phase'] = 'rounds';
-            unset($settings['prompt_collection']);
+            $settings = $settings
+                ->put('phase', 'rounds')
+                ->except(['prompt_collection']);
         }
 
-        $room->update(['settings' => $settings]);
+        $room->update(['settings' => $settings->all()]);
         $room->state->transitionTo(Playing::class);
 
         if ($promptCollectionSeconds > 0 && $promptsPerPlayer > 0) {
             event(new PromptCollectionStarted(
                 $room,
-                (string) data_get($settings, 'prompt_collection.ends_at', ''),
+                (string) data_get($settings->all(), 'prompt_collection.ends_at', ''),
                 $promptsPerPlayer,
             ));
 
@@ -76,5 +78,11 @@ class StartGame
         event(new RoundStarted($room, $round));
 
         return $round;
+    }
+
+    /** @return Collection<string, mixed> */
+    private function roomSettings(Room $room): Collection
+    {
+        return collect(is_array($room->settings) ? $room->settings : []);
     }
 }

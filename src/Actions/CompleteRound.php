@@ -2,6 +2,7 @@
 
 namespace LloydieG\LaravelLobbyKit\Actions;
 
+use Illuminate\Support\Collection;
 use LloydieG\LaravelLobbyKit\Contracts\GameEngine;
 use LloydieG\LaravelLobbyKit\Events\GameFinished;
 use LloydieG\LaravelLobbyKit\Events\RoundFinished;
@@ -36,20 +37,20 @@ class CompleteRound
 
         $round->update(['finished_at' => now()]);
 
-        foreach ($scores as $playerId => $score) {
-            $round->turns()->where('player_id', $playerId)->update(['score' => $score]);
-        }
+        collect($scores)->each(
+            fn (int $score, int $playerId): int => $round->turns()->where('player_id', $playerId)->update(['score' => $score])
+        );
 
         event(new RoundFinished($room, $round, $scores));
 
         if ($engine->isGameOver($room)) {
             $results = $engine->getFinalResults($room);
             $winnerPlayerId = (int) ($results[0]['player_id'] ?? 0);
-            $settings = is_array($room->settings) ? $room->settings : [];
-            $settings['final_results'] = $results;
-            $settings['winner_player_id'] = $winnerPlayerId > 0 ? $winnerPlayerId : null;
+            $settings = $this->roomSettings($room)
+                ->put('final_results', $results)
+                ->put('winner_player_id', $winnerPlayerId > 0 ? $winnerPlayerId : null);
 
-            $room->update(['settings' => $settings]);
+            $room->update(['settings' => $settings->all()]);
             $room->state->transitionTo(Finished::class);
 
             event(new GameFinished($room, $results));
@@ -58,5 +59,11 @@ class CompleteRound
 
             event(new RoundStarted($room, $nextRound));
         }
+    }
+
+    /** @return Collection<string, mixed> */
+    private function roomSettings(Room $room): Collection
+    {
+        return collect(is_array($room->settings) ? $room->settings : []);
     }
 }
