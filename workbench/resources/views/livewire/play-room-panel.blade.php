@@ -231,5 +231,3 @@
 		</div>
 	@endif
 </section>
-
-
