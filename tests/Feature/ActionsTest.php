@@ -2,16 +2,22 @@
 
 use Illuminate\Support\Facades\Event;
 use LloydieG\LaravelLobbyKit\Actions\AdvanceExpiredRound;
+use LloydieG\LaravelLobbyKit\Actions\AdvancePromptCollection;
+use LloydieG\LaravelLobbyKit\Actions\AdvanceSubmittedRound;
 use LloydieG\LaravelLobbyKit\Actions\CompleteRound;
 use LloydieG\LaravelLobbyKit\Actions\CreateRoom;
 use LloydieG\LaravelLobbyKit\Actions\JoinRoom;
 use LloydieG\LaravelLobbyKit\Actions\KickPlayer;
 use LloydieG\LaravelLobbyKit\Actions\LeaveRoom;
 use LloydieG\LaravelLobbyKit\Actions\StartGame;
+use LloydieG\LaravelLobbyKit\Actions\SubmitPromptScenario;
 use LloydieG\LaravelLobbyKit\Events\GameFinished;
 use LloydieG\LaravelLobbyKit\Events\PlayerJoined;
 use LloydieG\LaravelLobbyKit\Events\PlayerKicked;
 use LloydieG\LaravelLobbyKit\Events\PlayerLeft;
+use LloydieG\LaravelLobbyKit\Events\PromptCollectionElapsed;
+use LloydieG\LaravelLobbyKit\Events\PromptCollectionStarted;
+use LloydieG\LaravelLobbyKit\Events\PromptScenarioSubmitted;
 use LloydieG\LaravelLobbyKit\Events\RoundFinished;
 use LloydieG\LaravelLobbyKit\Events\RoundStarted;
 use LloydieG\LaravelLobbyKit\Events\RoundTimerElapsed;
@@ -29,6 +35,7 @@ use LloydieG\LaravelLobbyKit\States\Finished;
 use LloydieG\LaravelLobbyKit\States\Playing;
 use LloydieG\LaravelLobbyKit\States\Waiting;
 use LloydieG\LaravelLobbyKit\Testing\FakeGameEngine;
+use Workbench\App\Support\WorkbenchDemoGameEngine;
 
 // --- CreateRoom ---
 
@@ -250,6 +257,191 @@ it('throws InsufficientPlayersException with too few players', function () {
     app(StartGame::class)->execute($room, new FakeGameEngine, $host);
 })->throws(InsufficientPlayersException::class);
 
+it('starts prompt collection instead of round one for engines that require creation input', function () {
+    Event::fake([PromptCollectionStarted::class, RoundStarted::class]);
+
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $round = app(StartGame::class)->execute($room, new WorkbenchDemoGameEngine, $host);
+
+    expect($round)->toBeNull()
+        ->and($room->fresh()->settings['phase'])->toBe('prompt_collection')
+        ->and($room->fresh()->gameRounds()->count())->toBe(0);
+
+    Event::assertDispatched(PromptCollectionStarted::class);
+    Event::assertNotDispatched(RoundStarted::class);
+});
+
+it('preserves existing room settings while clearing stale game results on start', function () {
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create([
+        'host_player_id' => $host->id,
+        'settings' => [
+            'maxRounds' => 3,
+            'round_timer_seconds' => 15,
+            'custom_prompts' => [['prompt' => 'custom prompt', 'options' => ['A' => 'A', 'B' => 'B']]],
+            'final_results' => [['player_id' => 999, 'total_score' => 10, 'rank' => 1]],
+            'winner_player_id' => 999,
+        ],
+    ]);
+
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    app(StartGame::class)->execute($room, new WorkbenchDemoGameEngine, $host);
+
+    $settings = $room->fresh()->settings;
+
+    expect($settings['round_timer_seconds'])->toBe(15)
+        ->and($settings['maxRounds'])->toBe(3)
+        ->and($settings['custom_prompts'])->toHaveCount(1)
+        ->and($settings)->not->toHaveKey('final_results')
+        ->and($settings)->not->toHaveKey('winner_player_id');
+});
+
+it('starts round one once all players submit required creation prompts', function () {
+    Event::fake([PromptCollectionStarted::class, PromptScenarioSubmitted::class, RoundStarted::class]);
+
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $engine = new WorkbenchDemoGameEngine;
+    app(StartGame::class)->execute($room, $engine, $host);
+
+    expect(app(SubmitPromptScenario::class)->execute($room->fresh(), $engine, $host, 'be invisible', 'fly'))->toBeFalse();
+    expect(app(SubmitPromptScenario::class)->execute($room->fresh(), $engine, $host, 'live in snow', 'live in desert'))->toBeFalse();
+    expect(app(SubmitPromptScenario::class)->execute($room->fresh(), $engine, $guest, 'never sleep', 'never eat sugar'))->toBeFalse();
+
+    $advanced = app(SubmitPromptScenario::class)->execute($room->fresh(), $engine, $guest, 'free travel forever', 'free food forever');
+
+    expect($advanced)->toBeTrue()
+        ->and($room->fresh()->settings['phase'])->toBe('rounds')
+        ->and($room->fresh()->currentRound()?->round_number)->toBe(1);
+
+    Event::assertDispatched(PromptScenarioSubmitted::class);
+    Event::assertDispatched(RoundStarted::class, fn ($event) => $event->round->round_number === 1);
+});
+
+it('advances prompt collection on server timeout when players are still missing prompts', function () {
+    Event::fake([PromptCollectionStarted::class, PromptCollectionElapsed::class, RoundStarted::class]);
+
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $engine = new WorkbenchDemoGameEngine;
+    app(StartGame::class)->execute($room, $engine, $host);
+
+    $room->update([
+        'settings' => [
+            ...$room->fresh()->settings,
+            'prompt_collection' => [
+                ...$room->fresh()->settings['prompt_collection'],
+                'ends_at' => now()->subSecond()->toIso8601String(),
+            ],
+        ],
+    ]);
+
+    $advanced = app(AdvancePromptCollection::class)->execute($room->fresh(), $engine);
+
+    expect($advanced)->toBeTrue()
+        ->and($room->fresh()->currentRound()?->round_number)->toBe(1);
+
+    Event::assertDispatched(PromptCollectionElapsed::class);
+    Event::assertDispatched(RoundStarted::class);
+});
+
+it('treats malformed prompt collection deadlines as elapsed to avoid stuck rooms', function () {
+    Event::fake([PromptCollectionStarted::class, PromptCollectionElapsed::class, RoundStarted::class]);
+
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $engine = new WorkbenchDemoGameEngine;
+    app(StartGame::class)->execute($room, $engine, $host);
+
+    $room->update([
+        'settings' => [
+            ...$room->fresh()->settings,
+            'prompt_collection' => [
+                ...$room->fresh()->settings['prompt_collection'],
+                'ends_at' => 'not-a-date',
+            ],
+        ],
+    ]);
+
+    $advanced = app(AdvancePromptCollection::class)->execute($room->fresh(), $engine);
+
+    expect($advanced)->toBeTrue()
+        ->and($room->fresh()->currentRound()?->round_number)->toBe(1);
+
+    Event::assertDispatched(PromptCollectionElapsed::class);
+    Event::assertDispatched(RoundStarted::class);
+});
+
 it('completes a round and finishes the game when engine says game over', function () {
     Event::fake([RoundStarted::class, RoundFinished::class, GameFinished::class]);
 
@@ -260,12 +452,17 @@ it('completes a round and finishes the game when engine says game over', functio
     $engine = new FakeGameEngine;
     $engine->gameShouldEnd = true;
     $engine->scores = [$host->id => 10];
+    $engine->finalResults = [
+        ['player_id' => $host->id, 'total_score' => 10, 'rank' => 1],
+    ];
 
     $round = $engine->startRound($room, 1);
 
     app(CompleteRound::class)->execute($room, $engine, $round);
 
     expect($round->fresh()->finished_at)->not->toBeNull();
+    expect($room->fresh()->settings['winner_player_id'])->toBe($host->id)
+        ->and($room->fresh()->settings['final_results'][0]['player_id'])->toBe($host->id);
 
     Event::assertDispatched(GameFinished::class);
 });
@@ -367,4 +564,72 @@ it('does not advance rounds before the timer expires', function () {
 
     Event::assertNotDispatched(RoundTimerElapsed::class);
     Event::assertNotDispatched(RoundFinished::class);
+});
+
+it('advances rounds early once all turns are submitted', function () {
+    Event::fake([RoundFinished::class, RoundStarted::class, GameFinished::class]);
+
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->state->transitionTo(Playing::class);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $engine = new WorkbenchDemoGameEngine;
+    $round = $engine->startRound($room, 1);
+    $engine->submitTurn($round, $host->id, ['choice' => 'A']);
+    $engine->submitTurn($round, $guest->id, ['choice' => 'B']);
+
+    $advanced = app(AdvanceSubmittedRound::class)->execute($room->fresh(), $engine);
+
+    expect($advanced)->toBeTrue()
+        ->and($round->fresh()->finished_at)->not->toBeNull();
+
+    Event::assertDispatched(RoundFinished::class);
+    Event::assertDispatched(RoundStarted::class, fn ($event) => $event->round->round_number === 2);
+    Event::assertNotDispatched(GameFinished::class);
+});
+
+it('does not advance rounds early while turns are still missing', function () {
+    Event::fake([RoundFinished::class, RoundStarted::class]);
+
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+    $room = Room::factory()->create(['host_player_id' => $host->id]);
+    $room->state->transitionTo(Playing::class);
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $engine = new WorkbenchDemoGameEngine;
+    $round = $engine->startRound($room, 1);
+    $engine->submitTurn($round, $host->id, ['choice' => 'A']);
+
+    $advanced = app(AdvanceSubmittedRound::class)->execute($room->fresh(), $engine);
+
+    expect($advanced)->toBeFalse()
+        ->and($round->fresh()->finished_at)->toBeNull();
+
+    Event::assertNotDispatched(RoundFinished::class);
+    Event::assertNotDispatched(RoundStarted::class);
 });

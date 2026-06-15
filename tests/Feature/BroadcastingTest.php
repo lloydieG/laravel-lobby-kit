@@ -5,6 +5,9 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use LloydieG\LaravelLobbyKit\Channels\RoomChannel;
 use LloydieG\LaravelLobbyKit\Events\GameFinished;
 use LloydieG\LaravelLobbyKit\Events\PlayerJoined;
+use LloydieG\LaravelLobbyKit\Events\PromptCollectionElapsed;
+use LloydieG\LaravelLobbyKit\Events\PromptCollectionStarted;
+use LloydieG\LaravelLobbyKit\Events\PromptScenarioSubmitted;
 use LloydieG\LaravelLobbyKit\Events\RoundTimerElapsed;
 use LloydieG\LaravelLobbyKit\Events\TurnSubmitted;
 use LloydieG\LaravelLobbyKit\Models\Player;
@@ -34,8 +37,30 @@ it('broadcasts gameplay events immediately for realtime UX', function () {
         ->toBeInstanceOf(ShouldBroadcastNow::class)
         ->and(new GameFinished(Room::factory()->create(), []))
         ->toBeInstanceOf(ShouldBroadcastNow::class)
+        ->and(new PromptCollectionStarted($room, now()->addMinute()->toIso8601String(), 2))
+        ->toBeInstanceOf(ShouldBroadcastNow::class)
+        ->and(new PromptScenarioSubmitted($room, 1, 1, 2, 0, 2))
+        ->toBeInstanceOf(ShouldBroadcastNow::class)
+        ->and(new PromptCollectionElapsed($room))
+        ->toBeInstanceOf(ShouldBroadcastNow::class)
         ->and(new RoundTimerElapsed($room, $round))
         ->toBeInstanceOf(ShouldBroadcastNow::class);
+});
+
+it('broadcasts prompt collection events to the room presence channel', function () {
+    $room = Room::factory()->create(['code' => 'IDEA']);
+
+    $started = new PromptCollectionStarted($room, now()->addSeconds(120)->toIso8601String(), 2);
+    $submitted = new PromptScenarioSubmitted($room, 42, 1, 2, 0, 3);
+    $elapsed = new PromptCollectionElapsed($room);
+
+    expect($started->broadcastOn()[0]->name)
+        ->toBe('presence-lobby-kit.room.IDEA')
+        ->and($started->broadcastAs())->toBe('lobby-kit.prompt-collection-started')
+        ->and($started->broadcastWith()['required_per_player'])->toBe(2)
+        ->and($submitted->broadcastAs())->toBe('lobby-kit.prompt-scenario-submitted')
+        ->and($submitted->broadcastWith()['player_id'])->toBe(42)
+        ->and($elapsed->broadcastAs())->toBe('lobby-kit.prompt-collection-elapsed');
 });
 
 it('broadcasts round timer elapsed events to the room presence channel', function () {

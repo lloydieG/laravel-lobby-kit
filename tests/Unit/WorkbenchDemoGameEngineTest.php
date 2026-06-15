@@ -127,3 +127,41 @@ it('uses room custom prompts and custom option keys when provided', function () 
         ->and($scores[$host->id])->toBe(2)
         ->and($scores[$guest->id])->toBe(2);
 });
+
+it('parses string custom prompts into A/B options for creation-phase submissions', function () {
+    $host = Player::factory()->create();
+    $guest = Player::factory()->create();
+
+    $room = Room::factory()->create([
+        'host_player_id' => $host->id,
+        'settings' => [
+            'custom_prompts' => [
+                'Be able to fly or be invisible?',
+            ],
+        ],
+    ]);
+
+    $room->players()->attach($host, [
+        'is_host' => true,
+        'is_connected' => true,
+        'turn_order' => 1,
+        'joined_at' => now(),
+    ]);
+    $room->players()->attach($guest, [
+        'is_host' => false,
+        'is_connected' => true,
+        'turn_order' => 2,
+        'joined_at' => now(),
+    ]);
+
+    $engine = new WorkbenchDemoGameEngine;
+    $round = $engine->startRound($room, 1);
+
+    expect($round->payload)->toMatchArray([
+        'prompt' => 'Be able to fly or be invisible?',
+        'options' => [
+            'A' => 'Be able to fly',
+            'B' => 'be invisible',
+        ],
+    ]);
+});
